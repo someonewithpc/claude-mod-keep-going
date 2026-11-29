@@ -11,6 +11,7 @@ type World = {
   transcript: string[]
   badges: string[]
   clock: ReturnType<typeof mock.clock>
+  sessionId: string
 }
 
 /** The engine beneath the mod: a session on a mocked clock, every effect kept. */
@@ -22,6 +23,7 @@ function worldOf(on: On, files: Record<string, string> = {}, isLimited = true): 
     transcript: [],
     badges: [],
     clock: mock.clock(on, { now: NOW }),
+    sessionId: '0123456789abcdef',
   }
   mock.store(on)
   mock.env(on, { HOME: '/home/t', XDG_RUNTIME_DIR: '/run/user/1000' })
@@ -29,7 +31,7 @@ function worldOf(on: On, files: Record<string, string> = {}, isLimited = true): 
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.start', ($, e) => ({ turnId: e.turnId }))
   on('turn.complete', ($, e) => ({ text: e.answer }))
-  on('session.id', () => ({ value: '0123456789abcdef' }))
+  on('session.id', () => ({ value: world.sessionId }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('session.messages', () => ({ value: [] }))
   on('agent.list', () => ({ value: [] }))
@@ -124,6 +126,26 @@ describe('through the engine', () => {
     expect(String(called.result)).toContain('Compaction requested')
 
     await world.clock.advance(56 * 60_000)
+    expect(world.compacted).toEqual(['the plan'])
+  })
+
+  test('a turn-end request after /clear reads the new session\'s cache expiry', async ($, on) => {
+    const statusline = (id: string) => `/run/user/1000/claude-keep-going/statusline/${id}.json`
+    const world = worldOf(on, {
+      '/etc/xdg/claude-keep-going/config.json': JSON.stringify({ compact: { enabled: true, trigger: 'request' } }),
+      [statusline('0123456789abcdef')]: JSON.stringify({ prompt_cache: { warm: false, ttl: '1h', expires_at: NOW / 1000 - 3600 } }),
+      [statusline('fedcba9876543210')]: JSON.stringify({ prompt_cache: { warm: true, ttl: '1h', expires_at: NOW / 1000 + 3600 } }),
+    })
+    await $.session.start(SESSION)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await $.turn.complete({ ...ENDED, reason: 'answer' })
+
+    world.sessionId = 'fedcba9876543210'
+    await $.turn.start({ text: 'more', turnId: 't2' })
+    await $.tool.call({ tool: 'mcp__keep-going__request_compact', focus: 'the plan', when: 'turn-end' })
+    await $.turn.complete({ ...ENDED, reason: 'answer' })
+
+    await world.clock.advance(60_000)
     expect(world.compacted).toEqual(['the plan'])
   })
 

@@ -49,6 +49,19 @@ export const register: Register = (on, options) => {
   let flushLog: () => Promise<void> = async () => {}
   let badgePath = ''
   let statuslinePath = ''
+  let stateHome = ''
+  let runtimeDir = ''
+  let followedId = ''
+
+  // A /clear goes on under a new session id with no session.start, so every path keyed by
+  // the id is set here and moved when $.session.id() changes
+  const followSession = (sessionId: string) => {
+    const day = new Date().toISOString().slice(0, 10)
+    logPath = `${stateHome}/claude-keep-going/logs/mod-${day}-${sessionId.slice(0, 8)}.log`
+    badgePath = `${runtimeDir}/claude-keep-going/badge/${sessionId}`
+    statuslinePath = `${runtimeDir}/claude-keep-going/statusline/${sessionId}.json`
+    followedId = sessionId
+  }
   let isPrintRun = false
   const events: string[] = []
 
@@ -147,8 +160,8 @@ export const register: Register = (on, options) => {
     const home = (await $.env.get('HOME')) ?? ''
     const configHome = (await $.env.get('XDG_CONFIG_HOME')) || `${home}/.config`
     const configDirs = ((await $.env.get('XDG_CONFIG_DIRS')) || '/etc/xdg').split(':').filter(Boolean)
-    const stateHome = (await $.env.get('XDG_STATE_HOME')) || `${home}/.local/state`
-    const runtimeDir = (await $.env.get('XDG_RUNTIME_DIR')) || '/tmp'
+    stateHome = (await $.env.get('XDG_STATE_HOME')) || `${home}/.local/state`
+    runtimeDir = (await $.env.get('XDG_RUNTIME_DIR')) || '/tmp'
     isPrintRun = !e.isInteractive && e.surface === null
     dump('session.start', e)
 
@@ -159,10 +172,7 @@ export const register: Register = (on, options) => {
     keeper.config = validate(applyOptions(mergeFiles(files), options))
 
     const sessionId = await $.session.id()
-    const day = new Date().toISOString().slice(0, 10)
-    logPath = `${stateHome}/claude-keep-going/logs/mod-${day}-${sessionId.slice(0, 8)}.log`
-    badgePath = `${runtimeDir}/claude-keep-going/badge/${sessionId}`
-    statuslinePath = `${runtimeDir}/claude-keep-going/statusline/${sessionId}.json`
+    followSession(sessionId)
     await keeper.restore(sessionId)
 
     try {
@@ -218,12 +228,27 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  /** Returns the badge file to clear when the id moved, else ''. */
+  const catchUpSession = async (sessionId: string): Promise<string> => {
+    if (followedId === '' || sessionId === '' || sessionId === followedId) return ''
+    await flushLog()
+    const oldBadge = badgePath
+    followSession(sessionId)
+    keeper.sessionId = sessionId
+    write('INFO', `following session ${sessionId.slice(0, 8)}: the session id changed, as after /clear`, false)
+    return oldBadge
+  }
+
   on('turn.start', async ($, e, next) => {
+    const oldBadge = await catchUpSession(await $.session.id().catch(() => ''))
+    if (oldBadge !== '') await $.fs.write(oldBadge, '').catch(() => {})
     await keeper.onTurnStart()
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
+    const oldBadge = await catchUpSession(await $.session.id().catch(() => ''))
+    if (oldBadge !== '') await $.fs.write(oldBadge, '').catch(() => {})
     if (e.agentId === undefined) await keeper.onTurnComplete(e.reason, e.answer)
     return next(e)
   })
