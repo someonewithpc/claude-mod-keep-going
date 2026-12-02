@@ -353,6 +353,27 @@ describe('compaction', () => {
     expect(f.keeper.core.compact.request).toBe(null)
   })
 
+  test('a request with a resume prompt sends it after compacting', async () => {
+    const f = fakeOf({ compact: { enabled: true, trigger: 'request' } })
+    await f.keeper.onTurnStart()
+    await f.keeper.requestCompact('the plan', 'turn-end', 'Go on with step 3')
+    await f.keeper.onTurnComplete('answer', 'done')
+    await f.advance(1000)
+    expect(f.compacted).toEqual(['the plan'])
+    expect(f.submitted).toEqual(['Go on with step 3'])
+  })
+
+  test('a person prompt drops the resume prompt but keeps the compaction', async () => {
+    const f = fakeOf({ compact: { enabled: true, trigger: 'request' } })
+    await turn(f, 'answer')
+    await f.keeper.requestCompact('the plan', 'before-expiry', 'Go on with step 3')
+    await f.keeper.onPersonPrompt()
+    await turn(f, 'answer')
+    await f.advance(56 * MIN)
+    expect(f.compacted).toEqual(['the plan'])
+    expect(f.submitted).toEqual([])
+  })
+
   test('a turn-end request still waits for running subagents', async () => {
     const f = fakeOf({ compact: { enabled: true, trigger: 'request' } })
     f.agents = 1

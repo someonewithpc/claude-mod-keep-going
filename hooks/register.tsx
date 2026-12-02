@@ -195,7 +195,9 @@ export const register: Register = (on, options) => {
             'Ask for this conversation to be compacted once it has been idle a while, before the prompt cache '
             + 'expires. Call it when you finish a large piece of work and what comes next does not need the '
             + 'details of it. Nothing happens while work is still running. `focus` names what the summary should keep. '
-            + 'Set `when` to "turn-end" to compact as soon as this turn ends instead of waiting for the cache.',
+            + 'Set `when` to "turn-end" to compact as soon as this turn ends instead of waiting for the cache. '
+            + 'If work is left, set `resume` to the prompt to send once the compaction finishes, naming the next '
+            + 'step, then end your turn. Leave it out only when nothing is left or the person will pick it up later.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -204,6 +206,12 @@ export const register: Register = (on, options) => {
                 type: 'string',
                 enum: ['before-expiry', 'turn-end'],
                 description: 'before-expiry (default): shortly before the prompt cache expires. turn-end: as soon as this turn ends',
+              },
+              resume: {
+                type: 'string',
+                description: 'The prompt to send once the compaction finishes, so work goes on in the compacted '
+                  + 'context. Set it whenever work is left. Without it the session stays idle until the person types. '
+                  + 'Dropped if the person types first',
               },
             },
           },
@@ -383,7 +391,8 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: TOOL_NAME }, async ($, e) => {
     const focus = typeof e.focus === 'string' ? e.focus : ''
-    return { result: await keeper.requestCompact(focus, e.when === 'turn-end' ? 'turn-end' : 'before-expiry') }
+    const resume = typeof e.resume === 'string' ? e.resume.trim() : ''
+    return { result: await keeper.requestCompact(focus, e.when === 'turn-end' ? 'turn-end' : 'before-expiry', resume) }
   })
 
   on('command.run', { command: 'keep-going' }, async ($, e) => {
@@ -430,8 +439,9 @@ export const register: Register = (on, options) => {
         keeper.core.compact.handledIdleSince = keeper.core.activity.idleSince
         // A compaction outlasts the 10s a press may take, so it runs on a timer of its own.
         $.clock.after(0, async () => {
-          await keeper.compactNow(keeper.core.compact.request?.focus ?? keeper.config.compact.focus, 'from the band')
+          const request = keeper.core.compact.request
           keeper.core.compact.request = null
+          await keeper.compactNow(request?.focus ?? keeper.config.compact.focus, 'from the band', request?.resume)
           await keeper.save()
         })
       } else await keeper.cancel()

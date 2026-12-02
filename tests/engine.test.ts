@@ -149,6 +149,21 @@ describe('through the engine', () => {
     expect(world.compacted).toEqual(['the plan'])
   })
 
+  test('a request with resume sends the prompt once the compaction finishes', async ($, on) => {
+    const world = worldOf(on, {
+      '/etc/xdg/claude-keep-going/config.json': JSON.stringify({ compact: { enabled: true, trigger: 'request' } }),
+    }, false)
+    await $.session.start(SESSION)
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    const called = await $.tool.call({ tool: 'mcp__keep-going__request_compact', focus: 'the plan', when: 'turn-end', resume: 'Go on with step 3' })
+    expect(String(called.result)).toContain('end your turn now')
+    await $.turn.complete({ ...ENDED, reason: 'answer' })
+
+    await world.clock.advance(60_000)
+    expect(world.compacted).toEqual(['the plan'])
+    expect(world.submitted).toEqual(['Go on with step 3'])
+  })
+
   test('a /compact drops the pending request', async ($, on) => {
     const world = worldOf(on, {
       '/etc/xdg/claude-keep-going/config.json': JSON.stringify({ compact: { enabled: true, trigger: 'request' } }),

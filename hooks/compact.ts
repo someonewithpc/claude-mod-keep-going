@@ -3,7 +3,7 @@ import type { Config } from './config'
 export type CompactWhen = 'before-expiry' | 'turn-end'
 
 /** `when` is absent on requests saved before it existed, which waited for the cache. */
-export type CompactRequest = { at: number; focus: string; when?: CompactWhen }
+export type CompactRequest = { at: number; focus: string; when?: CompactWhen; resume?: string }
 
 export type CompactInputs = {
   now: number

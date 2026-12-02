@@ -490,6 +490,11 @@ export class Keeper {
       this.core.retry = null
     }
     this.core.wrapUp.dueAt = 0
+    const request = this.core.compact.request
+    if (request?.resume) {
+      this.log.info('the person sent a prompt, dropping the prompt queued for after the compaction')
+      delete request.resume
+    }
     await this.save()
   }
 
@@ -759,12 +764,17 @@ export class Keeper {
     c.lastSentAt = now
     c.scheduledFor = 0
     if (decision.trigger === 'last-message') c.lastMatchedAnswer = a.lastAnswer
+    const resume = decision.trigger === 'request' ? c.request?.resume : undefined
     if (decision.trigger === 'request') c.request = null
     this.log.info(`compaction (${decision.trigger}) due: ${inputs()}`)
-    await this.compactNow(decision.focus, decision.trigger)
+    await this.compactNow(decision.focus, decision.trigger, resume)
   }
 
-  async compactNow(focus: string, why: string): Promise<void> {
+  /**
+   * `resume` is sent whether or not the compaction ran: Claude stopped to let
+   * it happen and would otherwise sit idle with work left.
+   */
+  async compactNow(focus: string, why: string, resume?: string): Promise<void> {
     this.log.notice(`compacting (${why})${focus ? `: ${focus}` : ''}`)
     try {
       const skip = await this.io.compact(focus)
@@ -772,6 +782,9 @@ export class Keeper {
     } catch (error) {
       this.log.warn(`compaction failed: ${error instanceof Error ? error.message : String(error)}`)
     }
+    if (!resume) return
+    this.log.notice('resuming after the compaction')
+    await this.submit(resume)
   }
 
   /** The statusline's expiry when one was saved after the last turn ended; null to estimate. */
@@ -836,22 +849,23 @@ export class Keeper {
     return had ? 'Dropped what was pending for this session.' : 'Nothing was pending.'
   }
 
-  async requestCompact(focus: string, when: CompactWhen = 'before-expiry'): Promise<string> {
+  async requestCompact(focus: string, when: CompactWhen = 'before-expiry', resume = ''): Promise<string> {
     const now = await this.io.now()
     if (!this.config.compact.enabled || this.config.compact.trigger === 'policy') {
       return 'Compaction requests are off. Set compact.enabled and compact.trigger to "request" or "both".'
     }
-    this.core.compact.request = { at: now, focus, when }
+    this.core.compact.request = resume ? { at: now, focus, when, resume } : { at: now, focus, when }
     if (this.core.compact.handledIdleSince === this.core.activity.idleSince) this.core.compact.handledIdleSince = 0
     await this.save()
     const keeping = focus ? `, keeping: ${focus}` : ''
-    if (when === 'turn-end') return `Compaction requested. It runs as soon as this turn ends${keeping}.`
+    const then = resume ? ' Your resume prompt is sent once it finishes, so end your turn now.' : ''
+    if (when === 'turn-end') return `Compaction requested. It runs as soon as this turn ends${keeping}.${then}`
     const saved = await this.io.cacheExpiresAt().catch(() => null)
     const ttl = this.cacheTtl((await this.io.context()).isSubscription, saved).ms
     const margin = this.config.compact.settle.mode === 'before-expiry'
       ? ttl - this.config.compact.settle.marginSeconds * 1000
       : this.config.compact.settle.minutes * 60_000
-    return `Compaction requested. It runs once the session has been idle for ${durationOf(margin)}${keeping}.`
+    return `Compaction requested. It runs once the session has been idle for ${durationOf(margin)}${keeping}.${then}`
   }
 }
 
